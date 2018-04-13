@@ -1,4 +1,3 @@
-
 # -*- coding: utf-8 -*-
 #
 # This file is part of WEKO3.
@@ -29,7 +28,7 @@ from lxml.builder import ElementMaker
 from weko_records.api import Mapping
 from .api import WekoSchema
 
-from flask import abort, current_app
+from flask import abort, current_app, url_for, request
 from collections import OrderedDict
 from simplekv.memory.redisstore import RedisStore
 from xmlschema.components import (XsdAtomicRestriction, XsdSingleFacet, XsdPatternsFacet, XsdEnumerationFacet,
@@ -261,25 +260,18 @@ class SchemaTree:
                         for k in get_sub_item_value(n, key):
                             yield k
 
-
-            def set_mapping_value(lst, mpdic):
-                mlst = []
-                for ky, vl in mpdic.items():
-                    vlc = copy.deepcopy(vl)
-                    for z, y in get_key_value(vlc):
-                        # if is attributes node
-                        if y == self._atr:
-                            for k1, v1 in z.items():
-                                z[k1] = lst.get(v1, v1)
-                        else:
-                            # if vl have expression or formula
-                            exp, lk = analysis(z.get(self._v))
-                            ava = ""
-                            for val in lk:
-                                ava = ava + exp + lst.get(val)
-                            z[self._v] = ava[1:]
-                    mlst.append({ky: vlc})
-                return mlst
+            def get_url(z, key, val):
+                if 'filemeta' in key:
+                    attr = z.get(self._atr, {})
+                    attr = attr.get('jpcoar:objectType', '') or attr.get('objectType', '')
+                    if 'fulltext' in attr:
+                        pid = self._record.get('control_number')
+                        return request.host_url[:-1] + url_for('invenio_records_ui.recid_files',
+                                                               pid_value=pid, filename=val)
+                    else:
+                        return val
+                else:
+                    return val
 
             def get_key_value(nd, key=None):
                 if isinstance(nd, dict):
@@ -289,6 +281,58 @@ class SchemaTree:
                         else:
                             for z, y in get_key_value(va, ke):
                                 yield z, y
+
+            def get_mapping_value(mpdic, atr_vm, k):
+                vlst = []
+                for ky, vl in mpdic.items():
+                    vlc = copy.deepcopy(vl)
+                    for z, y in get_key_value(vlc):
+                        # if it`s attributes node
+                        if y == self._atr:
+                            for k1, v1 in z.items():
+                                if 'item' not in v1:
+                                    continue
+                                klst = []
+                                for k2 in get_sub_item_value(atr_vm, v1):
+                                    klst.append(k2)
+                                if klst:
+                                    z[k1] = klst if len(klst) > 1 else klst[0]
+                        else:
+                            if not z.get(self._v):
+                                continue
+
+                            # check expression or formula
+                            exp, lk = analysis(z.get(self._v))
+                            # if not have expression or formula
+                            if len(lk) == 1:
+                                nlst = []
+                                for k3 in get_sub_item_value(atr_vm, lk[0].strip()):
+                                    nlst.append(get_url(z, k, k3))
+                                if nlst:
+                                    z[self._v] = nlst if len(nlst) > 1 else nlst[0]
+                            else:
+                                nlst = []
+                                for val in lk:
+                                    klst = []
+                                    for k3 in get_sub_item_value(atr_vm, val.strip()):
+                                        klst.append(get_url(z, k, k3))
+                                    nlst.append(klst)
+
+                                if nlst:
+                                    i = 0
+                                    vst = []
+                                    while i < len(nlst[0]):
+                                        ava = ""
+                                        for n in nlst:
+                                            if n:
+                                                ava = ava + exp + n[i]
+                                        i += 1
+                                        if ava:
+                                            vst.append(ava[1:])
+                                    if vst:
+                                        z[self._v] = vst if len(vst) > 1 else vst[0]
+                    vlst.append({ky: vlc})
+                return vlst
 
             vlst = []
             for k, v in self._record.items():
@@ -304,44 +348,49 @@ class SchemaTree:
                         vlst.append(mpdic)
                     elif atr_vm:
                         if isinstance(mpdic, dict):
-                            for ky, vl in mpdic.items():
-                                vlc = copy.deepcopy(vl)
-                                for z, y in get_key_value(vlc):
-                                    # if it`s attributes node
-                                    if y == self._atr:
-                                        for k1, v1 in z.items():
-                                            if 'item' not in v1:
-                                                continue
-                                            klst = []
-                                            for k in get_sub_item_value(atr_vm, v1):
-                                                klst.append(k)
-                                            if len(klst) > 0:
-                                                z[k1] = klst if len(klst) > 1 else klst[0]
-                                    else:
-                                        # if vl have expression or formula
-                                        exp, lk = analysis(z.get(self._v))
-
-                                        nlst = []
-                                        for val in lk:
-                                            klst = []
-                                            for k in get_sub_item_value(atr_vm, val):
-                                                klst.append(k)
-                                            nlst.append(klst)
-
-                                        if len(nlst) > 0:
-                                            if len(lk) == 1:
-                                                z[self._v] = klst if len(klst) > 1 else klst[0]
-                                            else:
-                                                i = 0
-                                                vst = []
-                                                while i < len(nlst):
-                                                    ava = ""
-                                                    for n in nlst:
-                                                        ava = ava + exp + n[i]
-                                                    i += 1
-                                                    vst.append(ava[1:])
-                                                z[self._v] = vst if len(vst) > 1 else vst[0]
-                                vlst.append({ky: vlc})
+                            vlst.extend(get_mapping_value(mpdic, atr_vm, k))
+                            # for ky, vl in mpdic.items():
+                            #     vlc = copy.deepcopy(vl)
+                            #     for z, y in get_key_value(vlc):
+                            #         # if it`s attributes node
+                            #         if y == self._atr:
+                            #             for k1, v1 in z.items():
+                            #                 if 'item' not in v1:
+                            #                     continue
+                            #                 klst = []
+                            #                 for k in get_sub_item_value(atr_vm, v1):
+                            #                     klst.append(k)
+                            #                 if klst:
+                            #                     z[k1] = klst if len(klst) > 1 else klst[0]
+                            #         else:
+                            #             # if vl have expression or formula
+                            #             exp, lk = analysis(z.get(self._v))
+                            #
+                            #             nlst = []
+                            #             for val in lk:
+                            #                 klst = []
+                            #                 for k3 in get_sub_item_value(atr_vm, val):
+                            #                     klst.append(get_url(z, k, k3))
+                            #                 nlst.append(klst)
+                            #
+                            #             if nlst:
+                            #                 if len(lk) == 1:
+                            #                     z[self._v] = klst if len(klst) > 1 else klst[0]
+                            #                 else:
+                            #                     i = 0
+                            #                     vst = []
+                            #                     while i < len(nlst):
+                            #                         ava = ""
+                            #                         for n in nlst:
+                            #                             ava = ava + exp + n[i]
+                            #                         i += 1
+                            #                         vst.append(ava[1:])
+                            #                     z[self._v] = vst if len(vst) > 1 else vst[0]
+                            #     vlst.append({ky: vlc})
+                        elif isinstance(mpdic, list):
+                            for i in range(len(mpdic)):
+                                if len(atr_vm) > i:
+                                    vlst.extend(get_mapping_value(mpdic[i], atr_vm[i], k))
             return vlst
 
         def check_node(node):
@@ -452,17 +501,17 @@ class SchemaTree:
         root = E(rootname)
 
         # Create sub element
-        for k, v in node_tree.items():
-            # print(k)
-            # if "rightsHolder" in k:
-            k = get_prefix(k)
-            set_children(k, v, root)
+        for lst in node_tree:
+            for k, v in lst.items():
+                # print(k)
+                # if "rightsHolder" in k:
+                k = get_prefix(k)
+                set_children(k, v, root)
 
         return root
 
     def to_list(self):
         """Get a elementName List
-        :param xsd: schema dict
         """
         elst = []
         klst = []
@@ -540,6 +589,23 @@ class SchemaTree:
                                 for x in items_node(v3, nlst, index):
                                     yield x
 
+        def get_node_dic(key):
+            for lst in mlst:
+                if isinstance(lst, dict):
+                    value = lst.get(key)
+                    if value:
+                        yield value
+
+        def get_path_list(key):
+            klst =[]
+            plst = self.to_list()
+            for i in range(len(plst)):
+                if key in plst[i].split('.')[0]:
+                    klst.append(plst[i])
+            return klst
+
+
+
         gdc = OrderedDict()
         vlst = []
         alst = []
@@ -548,45 +614,41 @@ class SchemaTree:
         del_type(ndic)
         tlst = self.to_list()
 
-        for path in tlst:
-            path = path.split(".")
-            get_generator(path)
-            # root node generator
-            for node in items_node(ndic, path):
-                for k in gdc.keys():
-                    try:
-                        gp = gdc[k]
-                        if not isinstance(gp, str):
-                            d = next(gp)
-
-                            val = d.get(self._v)
-                            atr = d.get(self._atr)
-                            if len(node) == 0:
-                                if val:
-                                    if isinstance(val, list):
-                                        vlst.extend(val)
-                                    else:
-                                        vlst.append(val)
-                                if atr:
-                                    if isinstance(atr, list):
-                                        alst.extend(atr)
-                                    else:
-                                        alst.append(atr)
-                            else:
-                                if not node.get(self._atr) and atr:
-                                    node.update(OrderedDict({self._atr: atr}))
-                    except StopIteration:
-                        gdc[k] = ""
-
-                if len(vlst) > 0:
-                    odd = OrderedDict()
-                    odd[self._v] = vlst.copy()
-                    if len(alst) > 0:
-                        odd[self._atr] = alst.copy()
-                    node.update(odd)
-                    vlst.clear()
-                    alst.clear()
-        return ndic
+        # start
+        # ---------------------------------------------------------------------------------------------------
+        nlst = []
+        for k, v in ndic.items():
+            key = cut_pre(k)
+            # get nested path list
+            klst = get_path_list(key)
+            # get mappinged list
+            for x in get_node_dic(key):
+                nv = copy.deepcopy(v)
+                for kst in klst:
+                    kst = kst.split(".")
+                    gene = items_node({key: x}, kst)
+                    # iter nested path(nodes)
+                    for node in items_node({k: nv}, kst):
+                        try:
+                            d = next(gene)
+                            if isinstance(d, dict):
+                                val = d.get(self._v)
+                                atr = d.get(self._atr)
+                                # if it's the last node
+                                if len(node) == 0:
+                                    if val:
+                                        node.update({self._v: [val]})
+                                    if atr:
+                                        node.update({self._atr: [atr]})
+                                else:
+                                    if not node.get(self._atr) and atr:
+                                        node.update(OrderedDict({self._atr: atr}))
+                        except StopIteration:
+                            pass
+                nlst.append({k: nv})
+        return nlst
+        # end
+        # ---------------------------------------------------------------------------------------------------
 
 
 def cache_schema(schema_name, delete=False):
